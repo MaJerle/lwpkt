@@ -186,7 +186,7 @@ prv_pkt_reset(lwpkt_t* pkt) {
  */
 static uint32_t
 prv_crc_calc_one(uint32_t crc_curr, uint32_t new_entry, uint32_t poly) {
-    for (uint8_t j = 0; j < 8U; ++j) {
+    for (uint8_t bit_idx = 0; bit_idx < 8U; ++bit_idx) {
         uint8_t mix = (uint8_t)(crc_curr ^ new_entry) & 0x01U;
         crc_curr >>= 1U;
         if (mix > 0) {
@@ -213,7 +213,7 @@ prv_crc_in(lwpkt_t* pkt, lwpkt_crc_t* crcobj, const void* inp, const size_t len)
         return 0;
     }
 
-    for (size_t i = 0; i < len; ++i, ++p_data) {
+    for (size_t idx = 0; idx < len; ++idx, ++p_data) {
         crcobj->crc = prv_crc_calc_one(
             crcobj->crc, *p_data,
             CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CRC32, LWPKT_FLAG_CRC32) ? CRC_POLY_32 : CRC_POLY_8);
@@ -794,7 +794,7 @@ lwpkt_write(lwpkt_t* pkt,
     /* CRC byte */
     if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {
         uint32_t crc_data = prv_crc_finish(pkt, &crc);
-        for (size_t i = 0; i < CRC_DATA_LEN(pkt); ++i, crc_data >>= 8UL) {
+        for (size_t idx = 0; idx < CRC_DATA_LEN(pkt); ++idx, crc_data >>= 8UL) {
             uint8_t byt = crc_data & 0xFFUL;
             lwrb_write(pkt->tx_rb, &byt, 1);
         }
