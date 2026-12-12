@@ -278,7 +278,8 @@ def valid_vectors() -> list[Vector]:
             fields = pick_fields(wire, index)
             vectors.append(valid_vector(f'{prefix}/len{length}', wire, fields, make_payload(length, index)))
             index += 1
-        vectors.append(valid_vector(f'{prefix}/max_fields', wire, max_fields(wire), make_payload(1, index)))
+        # Every field at its largest and the longest payload: the longest header the format can have
+        vectors.append(valid_vector(f'{prefix}/max_fields', wire, max_fields(wire), make_payload(MAX_DATA_LEN, index)))
         index += 1
     return vectors
 

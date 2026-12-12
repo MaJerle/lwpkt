@@ -28,6 +28,7 @@ A matching Python implementation is available on PyPI, for PC-side tools and tes
 - Runtime toggle of address, command, flags and CRC features per packet instance
 - Optional extended (variable-length) address and command encoding for larger identifier ranges
 - Hardened parsing with bounded variable-length fields, rejecting malformed or oversized packets
+- Optional in-place (zero-copy) packet write around data already in your buffer, for example for DMA transmission
 - Python implementation available, published to PyPI as `lwpkt`
 - User friendly MIT license
 
@@ -78,6 +79,39 @@ main(void) {
 
 The arguments of `lwpkt_write` follow the enabled packet fields. The example uses the default configuration, with address and command enabled and flags disabled.
 More examples, including event-driven processing with `lwpkt_process`, are in [examples](examples).
+
+### Optional: in-place write (zero copy)
+
+`lwpkt_write` is all most applications need, and in-place write is not required to use LwPKT.
+It is an optional alternative for when the payload is already in a memory buffer, for example a DMA buffer: `lwpkt_write_inplace` builds the packet around the data instead of copying it into the TX ring buffer.
+The header goes into the free space in front of the data (headroom), the CRC and STOP byte into the free space after it (tailroom):
+
+```
+[ ... headroom ... | header | data | footer | ... tailroom ... ]
+                   ^ packet  <---- packet_len ---->
+```
+
+```c
+#define PAYLOAD_LEN 16
+#define HEADROOM    16 /* At least lwpkt_get_max_header_size(&pkt) */
+#define TAILROOM    8  /* At least lwpkt_get_max_footer_size(&pkt) */
+
+static uint8_t buff[HEADROOM + PAYLOAD_LEN + TAILROOM];
+
+uint8_t* data = &buff[HEADROOM];
+uint8_t* packet;
+size_t packet_len;
+
+/* Fill data[0 .. PAYLOAD_LEN - 1] with the payload, then build the packet around it */
+if (lwpkt_write_inplace(&pkt, 0x11, 0x85, data, PAYLOAD_LEN, HEADROOM, TAILROOM, &packet, &packet_len) == lwpktOK) {
+    /* Transmit packet[0 .. packet_len - 1], for example with DMA */
+}
+```
+
+`lwpkt_get_max_header_size` and `lwpkt_get_max_footer_size` follow the features enabled for the instance, so dynamically disabled features take no room.
+In-place write does not use the TX ring buffer and sends no events. Transmission and any locking are up to the application.
+If the application only uses in-place write, the TX ring buffer is not needed: pass `NULL` as `tx_rb` to `lwpkt_init`.
+Likewise, `rx_rb` can be `NULL` for a transmit-only instance.
 
 ### Python
 

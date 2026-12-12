@@ -39,6 +39,15 @@
         return 1;                                                                                                      \
     } while (0)
 
+/* Count a failed check in the local "failures" variable, for tests not driven by vectors */
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            printf("FAIL %s\r\n", (msg));                                                                              \
+            ++failures;                                                                                                \
+        }                                                                                                              \
+    } while (0)
+
 static lwpkt_t pkt;
 static lwrb_t tx_rb, rx_rb;
 static uint8_t tx_rb_data[RB_SIZE], rx_rb_data[RB_SIZE];
@@ -163,10 +172,11 @@ configure_dynamic_features(const tv_t* tv) {
 /**
  * \brief           Start a vector from a clean instance and empty buffers
  * \param[in]       tv: Test vector
+ * \param[in]       tx: TX ringbuffer for the instance, `NULL` for none
  */
 static void
-prepare_instance(const tv_t* tv) {
-    lwpkt_init(&pkt, &tx_rb, &rx_rb);
+prepare_instance(const tv_t* tv, lwrb_t* tx) {
+    lwpkt_init(&pkt, tx, &rx_rb);
     lwrb_reset(&tx_rb);
     lwrb_reset(&rx_rb);
     configure_dynamic_features(tv);
@@ -267,7 +277,7 @@ run_decode(const tv_t* tv, feed_mode_t mode) {
     size_t input_len = 0;
     results_t results = {0};
 
-    prepare_instance(tv);
+    prepare_instance(tv, &tx_rb);
 
     /* Build the bytes "received on the line" */
 
@@ -347,6 +357,19 @@ print_hex(const char* label, const uint8_t* data, size_t len) {
 }
 
 /**
+ * \brief           Prepare the instance to send the fields of a vector
+ * \param[in]       tv: Test vector
+ * \param[in]       tx: TX ringbuffer for the instance, `NULL` for none
+ */
+static void
+prepare_encode(const tv_t* tv, lwrb_t* tx) {
+    prepare_instance(tv, tx);
+#if LWPKT_CFG_USE_ADDR
+    lwpkt_set_addr(&pkt, (lwpkt_addr_t)tv->from); /* Write functions send the instance address as "from" */
+#endif                                            /* LWPKT_CFG_USE_ADDR */
+}
+
+/**
  * \brief           Encode the fields of a valid vector and compare with its stream
  * \param[in]       tv: Test vector, must expect lwpktVALID
  * \return          `0` on success, `1` on failure
@@ -357,11 +380,7 @@ run_encode(const tv_t* tv) {
     size_t written_len;
     lwpktr_t res;
 
-    prepare_instance(tv);
-#if LWPKT_CFG_USE_ADDR
-    lwpkt_set_addr(&pkt, (lwpkt_addr_t)tv->from); /* lwpkt_write sends the instance address as "from" */
-#endif                                            /* LWPKT_CFG_USE_ADDR */
-
+    prepare_encode(tv, &tx_rb);
     res = lwpkt_write(&pkt,
 #if LWPKT_CFG_USE_ADDR
                       (lwpkt_addr_t)tv->to,
@@ -384,6 +403,259 @@ run_encode(const tv_t* tv) {
         FAIL(tv, "encode", "lwpkt_write output differs from vector");
     }
     return 0;
+}
+
+/* Fills the in-place buffer before every write, to see which bytes were touched */
+#define INPLACE_FILL_BYTE 0xEEU
+
+/**
+ * \brief           Put the vector payload in a buffer and build the packet around it
+ *
+ *                  Buffer layout: [ headroom | payload | tailroom ], every byte outside
+ *                  the payload set to \ref INPLACE_FILL_BYTE first.
+ *
+ * \param[in]       tv: Test vector
+ * \param[out]      buf: Buffer, at least headroom + payload + tailroom bytes
+ * \param[in]       headroom: Bytes in front of the payload
+ * \param[in]       tailroom: Bytes after the payload
+ * \param[out]      out_ptr: Packet start, from lwpkt_write_inplace
+ * \param[out]      out_len: Packet length, from lwpkt_write_inplace
+ * \return          Result of lwpkt_write_inplace
+ */
+static lwpktr_t
+write_inplace(const tv_t* tv, uint8_t* buf, size_t headroom, size_t tailroom, uint8_t** out_ptr, size_t* out_len) {
+    uint8_t* data = &buf[headroom];
+
+    memset(buf, INPLACE_FILL_BYTE, headroom + tv->data_len + tailroom);
+    memcpy(data, &tv->stream[tv->data_offset], tv->data_len);
+    return lwpkt_write_inplace(&pkt,
+#if LWPKT_CFG_USE_ADDR
+                               (lwpkt_addr_t)tv->to,
+#endif /* LWPKT_CFG_USE_ADDR */
+#if LWPKT_CFG_USE_FLAGS
+                               tv->flags,
+#endif /* LWPKT_CFG_USE_FLAGS */
+#if LWPKT_CFG_USE_CMD
+                               tv->cmd,
+#endif /* LWPKT_CFG_USE_CMD */
+                               data, tv->data_len, headroom, tailroom, out_ptr, out_len);
+}
+
+/**
+ * \brief           Find the first byte in buf[start, end) that is no longer \ref INPLACE_FILL_BYTE
+ * \param[in]       buf: Buffer
+ * \param[in]       start: First offset to check
+ * \param[in]       end: One past the last offset to check
+ * \return          Offset of the changed byte, `end` if none changed
+ */
+static size_t
+find_changed_byte(const uint8_t* buf, size_t start, size_t end) {
+    for (size_t idx = start; idx < end; ++idx) {
+        if (buf[idx] != INPLACE_FILL_BYTE) {
+            return idx;
+        }
+    }
+    return end;
+}
+
+/**
+ * \brief           Check if a vector holds the longest header of its wire format
+ *
+ *                  The generator gives these vectors every field at its largest value
+ *                  and the longest payload.
+ *
+ * \param[in]       tv: Test vector
+ * \return          `1` for such a vector, `0` otherwise
+ */
+static int
+is_longest_header_vector(const tv_t* tv) {
+    const char* suffix = "/max_fields";
+    size_t name_len = strlen(tv->name), suffix_len = strlen(suffix);
+
+    return name_len >= suffix_len && strcmp(&tv->name[name_len - suffix_len], suffix) == 0;
+}
+
+/**
+ * \brief           Build the packet of a valid vector in place and check it
+ *
+ *                  1. lwpkt_get_max_header_size / lwpkt_get_max_footer_size cover this packet,
+ *                     and equal it for the longest header of the format
+ *                  2. With that room, the packet is the vector stream, ends right before the
+ *                     payload start, and no byte outside it is touched
+ *                  3. Exactly enough room works, one byte less headroom or tailroom gives
+ *                     lwpktERRMEM and leaves the buffer untouched
+ *
+ * \param[in]       tv: Test vector, must expect lwpktVALID
+ * \return          `0` on success, `1` on failure
+ */
+static int
+run_encode_inplace(const tv_t* tv) {
+    static uint8_t buf[RB_SIZE];
+    const size_t hdr_len = tv->data_offset;
+    const size_t ftr_len = tv->stream_len - tv->data_offset - tv->data_len;
+    size_t max_hdr, max_ftr, out_len, pkt_start, pkt_end, buf_end;
+    uint8_t* out_ptr;
+    lwpktr_t res;
+
+    prepare_encode(tv, NULL); /* In-place write must not need a TX ringbuffer */
+
+    /* 1. Maximum sizes */
+    max_hdr = lwpkt_get_max_header_size(&pkt);
+    max_ftr = lwpkt_get_max_footer_size(&pkt);
+    if (hdr_len > max_hdr) {
+        FAIL(tv, "inplace", "header is %u bytes, lwpkt_get_max_header_size says %u", (unsigned)hdr_len,
+             (unsigned)max_hdr);
+    }
+    if (is_longest_header_vector(tv) && hdr_len != max_hdr) {
+        FAIL(tv, "inplace", "longest header is %u bytes, lwpkt_get_max_header_size says %u", (unsigned)hdr_len,
+             (unsigned)max_hdr);
+    }
+    if (ftr_len != max_ftr) { /* Footer length only depends on the features */
+        FAIL(tv, "inplace", "footer is %u bytes, lwpkt_get_max_footer_size says %u", (unsigned)ftr_len,
+             (unsigned)max_ftr);
+    }
+
+    /* 2. Room as the maximum size functions say */
+    res = write_inplace(tv, buf, max_hdr, max_ftr, &out_ptr, &out_len);
+    if (res != lwpktOK) {
+        FAIL(tv, "inplace", "lwpkt_write_inplace returned %s", result_name(res));
+    }
+    if (out_ptr != &buf[max_hdr - hdr_len] || out_len != tv->stream_len) {
+        FAIL(tv, "inplace", "packet at offset %d with length %u, expected offset %u with length %u",
+             out_ptr != NULL ? (int)(out_ptr - buf) : -1, (unsigned)out_len, (unsigned)(max_hdr - hdr_len),
+             (unsigned)tv->stream_len);
+    }
+    if (memcmp(out_ptr, tv->stream, out_len) != 0) {
+        print_hex("expected", tv->stream, tv->stream_len);
+        print_hex("written ", out_ptr, out_len);
+        FAIL(tv, "inplace", "lwpkt_write_inplace output differs from vector");
+    }
+    pkt_start = max_hdr - hdr_len;
+    pkt_end = pkt_start + out_len;
+    buf_end = max_hdr + tv->data_len + max_ftr;
+    if (find_changed_byte(buf, 0, pkt_start) != pkt_start || find_changed_byte(buf, pkt_end, buf_end) != buf_end) {
+        FAIL(tv, "inplace", "a byte outside the packet was changed");
+    }
+
+    /* 3. Exactly enough room, then one byte too little on either side */
+    res = write_inplace(tv, buf, hdr_len, ftr_len, &out_ptr, &out_len);
+    if (res != lwpktOK || out_ptr != buf || memcmp(buf, tv->stream, tv->stream_len) != 0) {
+        FAIL(tv, "inplace", "exact headroom %u and tailroom %u: returned %s or wrong packet", (unsigned)hdr_len,
+             (unsigned)ftr_len, result_name(res));
+    }
+    res = write_inplace(tv, buf, hdr_len - 1U, ftr_len, &out_ptr, &out_len);
+    if (res != lwpktERRMEM || out_ptr != NULL || out_len != 0
+        || find_changed_byte(buf, 0, hdr_len - 1U) != hdr_len - 1U) {
+        FAIL(tv, "inplace", "headroom one byte short: expected lwpktERRMEM and untouched buffer, got %s",
+             result_name(res));
+    }
+    if (ftr_len > 0) {
+        res = write_inplace(tv, buf, hdr_len, ftr_len - 1U, &out_ptr, &out_len);
+        if (res != lwpktERRMEM || out_ptr != NULL || out_len != 0
+            || find_changed_byte(buf, 0, hdr_len) != hdr_len) {
+            FAIL(tv, "inplace", "tailroom one byte short: expected lwpktERRMEM and untouched buffer, got %s",
+                 result_name(res));
+        }
+    }
+    return 0;
+}
+
+/**
+ * \brief           Call lwpkt_write_inplace with fixed field values, 16 bytes of room on each side
+ * \param[in]       instance: Packet instance, may be `NULL`
+ * \param[in]       data: Payload pointer, may be `NULL`
+ * \param[out]      out_ptr: Packet start output, may be `NULL`
+ * \param[out]      out_len: Packet length output, may be `NULL`
+ * \return          Result of lwpkt_write_inplace
+ */
+static lwpktr_t
+call_inplace(const lwpkt_t* instance, uint8_t* data, uint8_t** out_ptr, size_t* out_len) {
+    return lwpkt_write_inplace(instance,
+#if LWPKT_CFG_USE_ADDR
+                               0x12,
+#endif /* LWPKT_CFG_USE_ADDR */
+#if LWPKT_CFG_USE_FLAGS
+                               0x34,
+#endif /* LWPKT_CFG_USE_FLAGS */
+#if LWPKT_CFG_USE_CMD
+                               0x56,
+#endif /* LWPKT_CFG_USE_CMD */
+                               data, 0, 16, 16, out_ptr, out_len);
+}
+
+/**
+ * \brief           Invalid parameters are rejected, and the outputs are cleared
+ * \return          Number of failed checks
+ */
+static size_t
+run_inplace_invalid_params(void) {
+    uint8_t buf[64];
+    uint8_t* data = &buf[sizeof(buf) / 2];
+    uint8_t* out_ptr = buf;
+    size_t out_len = 1;
+    size_t failures = 0;
+
+    lwpkt_init(&pkt, &tx_rb, &rx_rb);
+
+    CHECK(call_inplace(NULL, data, &out_ptr, &out_len) == lwpktERR, "[invalid parameters] pkt NULL must return lwpktERR");
+    CHECK(out_ptr == NULL && out_len == 0, "[invalid parameters] outputs must be cleared on failure");
+    CHECK(call_inplace(&pkt, NULL, &out_ptr, &out_len) == lwpktERR, "[invalid parameters] data NULL must return lwpktERR");
+    CHECK(call_inplace(&pkt, data, NULL, &out_len) == lwpktERR, "[invalid parameters] out_ptr NULL must return lwpktERR");
+    CHECK(call_inplace(&pkt, data, &out_ptr, NULL) == lwpktERR, "[invalid parameters] out_len NULL must return lwpktERR");
+    CHECK(call_inplace(&pkt, data, &out_ptr, &out_len) == lwpktOK, "[invalid parameters] valid parameters must return lwpktOK");
+    CHECK(lwpkt_get_max_header_size(NULL) == 0, "[invalid parameters] lwpkt_get_max_header_size(NULL) must return 0");
+    CHECK(lwpkt_get_max_footer_size(NULL) == 0, "[invalid parameters] lwpkt_get_max_footer_size(NULL) must return 0");
+
+    return failures;
+}
+
+/**
+ * \brief           Call lwpkt_write with fixed field values and a short payload
+ * \return          Result of lwpkt_write
+ */
+static lwpktr_t
+call_write(void) {
+    static const uint8_t payload[] = {0x01, 0x02, 0x03};
+
+    return lwpkt_write(&pkt,
+#if LWPKT_CFG_USE_ADDR
+                       0x12,
+#endif /* LWPKT_CFG_USE_ADDR */
+#if LWPKT_CFG_USE_FLAGS
+                       0x34,
+#endif /* LWPKT_CFG_USE_FLAGS */
+#if LWPKT_CFG_USE_CMD
+                       0x56,
+#endif /* LWPKT_CFG_USE_CMD */
+                       payload, sizeof(payload));
+}
+
+/**
+ * \brief           An instance without TX or RX ringbuffer rejects the functions that need it
+ *
+ *                  In-place write without TX ringbuffer is covered by every valid vector.
+ *
+ * \return          Number of failed checks
+ */
+static size_t
+run_missing_ringbuffers(void) {
+    size_t failures = 0;
+
+    lwrb_reset(&tx_rb);
+    lwrb_reset(&rx_rb);
+
+    /* Instance used for in-place write only */
+    lwpkt_init(&pkt, NULL, &rx_rb);
+    CHECK(call_write() == lwpktERR, "[no TX ringbuffer] lwpkt_write must return lwpktERR");
+
+    /* Transmit-only instance, with a byte waiting in an RX buffer it does not own */
+    lwpkt_init(&pkt, &tx_rb, NULL);
+    lwrb_write(&rx_rb, "\xAA", 1);
+    CHECK(lwpkt_read(&pkt) == lwpktERR, "[no RX ringbuffer] lwpkt_read must return lwpktERR");
+    CHECK(lwpkt_process(&pkt, 0) == lwpktERR, "[no RX ringbuffer] lwpkt_process must return lwpktERR");
+    CHECK(call_write() == lwpktOK, "[no RX ringbuffer] lwpkt_write must still work");
+    CHECK(lwrb_get_full(&rx_rb) == 1, "[no RX ringbuffer] RX buffer must not be touched");
+    return failures;
 }
 
 int
@@ -424,8 +696,13 @@ main(void) {
         }
         if (is_valid) {
             failures += (size_t)run_encode(tv);
+            failures += (size_t)run_encode_inplace(tv);
         }
     }
+
+    /* Parameter checks of lwpkt_write_inplace, independent of the vectors */
+    failures += run_inplace_invalid_params();
+    failures += run_missing_ringbuffers();
 
     printf("Matched %u valid and %u error vectors, %u failure(s)\r\n", (unsigned)matched_valid, (unsigned)matched_error,
            (unsigned)failures);
