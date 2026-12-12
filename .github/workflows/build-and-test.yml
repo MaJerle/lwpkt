@@ -11,7 +11,32 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  # Golden vectors in the repository must be exactly what the generator produces,
+  # so nobody edits tests/vectors/test_vectors.c or vectors.json by hand
+  vectors-up-to-date:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Regenerate test vectors
+        run: python3 tests/vectors/gen_vectors.py
+
+      - name: Check generated files did not change
+        run: |
+          if ! git diff --exit-code --stat -- tests/vectors; then
+            echo "::error::Test vectors are out of date. Run 'python3 tests/vectors/gen_vectors.py' and commit the result."
+            exit 1
+          fi
+
+  # C library against the golden vectors, for every configuration in tests/<config>/
+  c-tests:
     runs-on: ubuntu-latest
 
     steps:
@@ -25,3 +50,24 @@ jobs:
         working-directory: tests
         run: |
           python3 test.py --github
+
+  # Python port, including the same golden vectors
+  python-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install test dependencies
+        working-directory: python
+        run: pip install ".[test]"
+
+      - name: Run Tests
+        working-directory: python
+        run: python -m pytest -q tests

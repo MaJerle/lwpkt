@@ -29,7 +29,7 @@
  * This file is part of LwPKT - Lightweight packet protocol library.
  *
  * Author:          Tilen MAJERLE <tilen@majerle.eu>
- * Version:         v2.1.0
+ * Version:         v2.2.0
  */
 #ifndef LWPKT_HDR_H
 #define LWPKT_HDR_H
@@ -181,6 +181,20 @@ lwpktr_t lwpkt_write(lwpkt_t* pkt,
                      uint32_t cmd,
 #endif /* LWPKT_CFG_USE_CMD || __DOXYGEN__ */
                      const void* data, size_t len);
+lwpktr_t lwpkt_write_inplace(const lwpkt_t* pkt,
+#if LWPKT_CFG_USE_ADDR || __DOXYGEN__
+                             lwpkt_addr_t to,
+#endif /* LWPKT_CFG_USE_ADDR || __DOXYGEN__ */
+#if LWPKT_CFG_USE_FLAGS || __DOXYGEN__
+                             uint32_t flags,
+#endif /* LWPKT_CFG_USE_FLAGS || __DOXYGEN__ */
+#if LWPKT_CFG_USE_CMD || __DOXYGEN__
+                             uint32_t cmd,
+#endif /* LWPKT_CFG_USE_CMD || __DOXYGEN__ */
+                             uint8_t* data, size_t len, size_t headroom_before, size_t tailroom_after,
+                             uint8_t** out_ptr, size_t* out_len);
+size_t lwpkt_get_max_header_size(const lwpkt_t* pkt);
+size_t lwpkt_get_max_footer_size(const lwpkt_t* pkt);
 lwpktr_t lwpkt_reset(lwpkt_t* pkt);
 lwpktr_t lwpkt_process(lwpkt_t* pkt, uint32_t time);
 lwpktr_t lwpkt_set_evt_fn(lwpkt_t* pkt, lwpkt_evt_fn evt_fn);

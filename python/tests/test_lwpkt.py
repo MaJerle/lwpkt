@@ -316,6 +316,101 @@ def test_decode_c_packets(vec: dict, split: int | None) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Golden vectors shared with the C regression test (see tests/vectors/gen_vectors.py
+# in the repository root). Skipped when the package is tested outside the repository.
+# ---------------------------------------------------------------------------
+
+_GOLDEN_PATH = pathlib.Path(__file__).resolve().parents[2] / "tests" / "vectors" / "vectors.json"
+_GOLDEN = json.loads(_GOLDEN_PATH.read_text()) if _GOLDEN_PATH.exists() else []
+_GOLDEN_VALID = [v for v in _GOLDEN if v["result"] == "VALID"]
+_GOLDEN_INVALID = [v for v in _GOLDEN if v["result"] != "VALID"]
+
+# Error each C result corresponds to in the Python port
+_GOLDEN_ERRORS: dict[str, type[LwPKTError]] = {
+    "ERR": LwPKTFieldOverflowError,
+    "ERRMEM": LwPKTLengthError,
+    "ERRCRC": LwPKTCRCError,
+    "ERRSTOP": LwPKTStopByteError,
+}
+
+
+def _pkt_for_golden(vec: dict) -> LwPKT:
+    """LwPKT instance with exactly the wire features of the vector enabled."""
+    wire = vec["wire"]
+    return make_pkt(opt_addr=wire["addr"], opt_addr_ext=wire["addr_ext"], opt_flags=wire["flags"],
+                    opt_cmd=wire["cmd"], opt_cmd_ext=wire["cmd_ext"], opt_crc=wire["crc"],
+                    opt_crc32=wire["crc32"])
+
+
+def _feed(pkt: LwPKT, stream: bytes, byte_by_byte: bool) -> None:
+    """Write the stream as one block, or as one block per byte."""
+    blocks = [stream[i:i + 1] for i in range(len(stream))] if byte_by_byte else [stream]
+    for block in blocks:
+        pkt.write_rx_data(block)
+
+
+@pytest.mark.skipif(not _GOLDEN, reason="tests/vectors/vectors.json not found")
+@pytest.mark.parametrize("byte_by_byte", [False, True], ids=["whole", "byte-by-byte"])
+@pytest.mark.parametrize("vec", _GOLDEN_VALID, ids=lambda v: v["name"])
+def test_golden_valid_decode(vec: dict, byte_by_byte: bool) -> None:
+    """A valid golden packet decodes to exactly the fields of the vector."""
+    pkt = _pkt_for_golden(vec)
+    stream = bytes.fromhex(vec["stream"])
+    _feed(pkt, stream, byte_by_byte)
+
+    assert pkt.rx_process() is True
+    decoded = pkt.rx_get_packet()
+    assert decoded is not None
+    assert pkt.rx_get_packet() is None
+    assert pkt.last_error is None
+
+    wire = vec["wire"]
+    if wire["addr"]:
+        assert decoded.pkt_from == vec["from"]
+        assert decoded.pkt_to == vec["to"]
+    if wire["flags"]:
+        assert decoded.flags == vec["flags"]
+    if wire["cmd"]:
+        assert decoded.cmd == vec["cmd"]
+    assert bytes(decoded.data) == stream[vec["data_offset"]:vec["data_offset"] + vec["data_len"]]
+
+
+@pytest.mark.skipif(not _GOLDEN, reason="tests/vectors/vectors.json not found")
+@pytest.mark.parametrize("vec", _GOLDEN_VALID, ids=lambda v: v["name"])
+def test_golden_valid_encode(vec: dict) -> None:
+    """Encoding the fields of a valid golden packet gives back its stream, byte for byte."""
+    pkt = _pkt_for_golden(vec)
+    stream = bytes.fromhex(vec["stream"])
+    pkt.our_addr = vec["from"]
+    data = stream[vec["data_offset"]:vec["data_offset"] + vec["data_len"]]
+
+    assert pkt.generate_packet(data, cmd=vec["cmd"], addr_to=vec["to"], flags=vec["flags"]) == stream
+
+
+@pytest.mark.skipif(not _GOLDEN, reason="tests/vectors/vectors.json not found")
+@pytest.mark.parametrize("byte_by_byte", [False, True], ids=["whole", "byte-by-byte"])
+@pytest.mark.parametrize("vec", _GOLDEN_INVALID, ids=lambda v: v["name"])
+def test_golden_invalid_decode(vec: dict, byte_by_byte: bool) -> None:
+    """A broken golden stream gives no packet, and the first error is the expected one.
+
+    An INPROG vector ends in the middle of a packet: no error, still waiting for bytes.
+    """
+    pkt = _pkt_for_golden(vec)
+    errors: list[LwPKTError] = []
+    pkt.on_error = errors.append
+    _feed(pkt, bytes.fromhex(vec["stream"]), byte_by_byte)
+
+    assert pkt.rx_process() is False
+    assert pkt.rx_get_packet() is None
+    if vec["result"] == "INPROG":
+        assert errors == []
+        assert pkt.rx.state is not LwPKT.Packet.State.START
+    else:
+        assert errors, "expected an error, got none"
+        assert type(errors[0]) is _GOLDEN_ERRORS[vec["result"]]
+
+
+# ---------------------------------------------------------------------------
 # CRC
 # ---------------------------------------------------------------------------
 

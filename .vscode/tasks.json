@@ -1,5 +1,5 @@
 {
-	"version": "2.1.0",
+	"version": "2.0.0",
 	"tasks": [
         {
             "type": "cppbuild",
@@ -41,6 +41,16 @@
             "command": "${command:cmake.launchTargetPath}",
             "args": [],
             "problemMatcher": [],
+        },
+        {
+            "label": "Run tests",
+            "type": "shell",
+            "command": "python3 test.py",
+            "options": {
+                "cwd": "${workspaceFolder}/tests"
+            },
+            "problemMatcher": ["$gcc"],
+            "group": "test"
         },
         {
             "label": "Docs: Install python plugins from requirements.txt file",

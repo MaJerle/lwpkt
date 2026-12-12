@@ -92,7 +92,46 @@ such as enabled/disabled **from/to** fields or enabled/disabled **command** feat
 Some configuration features (See configuration chapter for full list of options) support static or dynamic configuration:
 
 - **static** configuration is one configuration for all instances. Globally enabled or disabled feature
-- **dynamic** configuration allows that each instance keeps its own protocol configuration. 
+- **dynamic** configuration allows that each instance keeps its own protocol configuration.
+
+In-place write (optional)
+*************************
+
+:c:func:`lwpkt_write` copies header, data and footer into the TX ringbuffer, and is all most applications need.
+In-place write is an optional alternative, not required to use the library.
+
+When the payload is already in a memory buffer, for example a DMA buffer, :c:func:`lwpkt_write_inplace`
+builds the packet around it instead, without copying the data:
+
+* Header is written directly in front of the data, into the *headroom*
+* Footer (CRC and STOP byte) is written directly after the data, into the *tailroom*
+* Function returns pointer to the first packet byte and the packet length
+
+Use :c:func:`lwpkt_get_max_header_size` and :c:func:`lwpkt_get_max_footer_size` to size the headroom and tailroom.
+Both are computed from the features currently enabled for the instance, so a dynamically disabled feature takes no room.
+
+.. code-block:: c
+
+    uint8_t buff[HEADROOM + PAYLOAD_LEN + TAILROOM];    /* HEADROOM >= lwpkt_get_max_header_size(&pkt),
+                                                           TAILROOM >= lwpkt_get_max_footer_size(&pkt) */
+    uint8_t* data = &buff[HEADROOM];
+    uint8_t* packet;
+    size_t packet_len;
+
+    /* ... fill data[0 .. PAYLOAD_LEN - 1] ... */
+    if (lwpkt_write_inplace(&pkt, to_addr, flags, cmd, data, PAYLOAD_LEN, HEADROOM, TAILROOM,
+                            &packet, &packet_len) == lwpktOK) {
+        /* Send packet[0 .. packet_len - 1], e.g. with DMA */
+    }
+
+.. note::
+    In-place write does not use the TX ringbuffer and does not send any events.
+    Sending the packet, and any locking around it, is up to the application.
+
+.. tip::
+    If the application only uses in-place write, the TX ringbuffer is not needed:
+    pass ``NULL`` as ``tx_rb`` to :c:func:`lwpkt_init`. :c:func:`lwpkt_write` then returns :c:enumerator:`lwpktERR`.
+    Likewise, ``rx_rb`` can be ``NULL`` for a transmit-only instance, and :c:func:`lwpkt_read` returns :c:enumerator:`lwpktERR`.
 
 Event management
 ****************

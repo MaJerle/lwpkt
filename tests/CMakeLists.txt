@@ -12,13 +12,21 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic")
 endif()
 
+# Undefined behavior (overflowing shifts, ...) fails the test instead of passing silently
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-fsanitize=undefined -fno-sanitize-recover=undefined)
+    add_link_options(-fsanitize=undefined)
+endif()
+
 enable_testing()
 add_executable(${PROJECT_NAME})
 target_sources(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/../libs/lwrb/src/lwrb/lwrb.c
+    ${CMAKE_CURRENT_LIST_DIR}/vectors/test_vectors.c
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}/../libs/lwrb/src/include
+    ${CMAKE_CURRENT_LIST_DIR}/vectors
 )
 
 # Include file that can add more sources and prepare lib parameters

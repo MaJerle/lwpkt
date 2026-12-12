@@ -29,7 +29,7 @@
  * This file is part of LwPKT - Lightweight packet protocol library.
  *
  * Author:          Tilen MAJERLE <tilen@majerle.eu>
- * Version:         v2.1.0
+ * Version:         v2.2.0
  */
 #include <stdint.h>
 #include <string.h>
@@ -46,8 +46,6 @@
 #if LWPKT_CFG_CRC32 && !LWPKT_CFG_USE_CRC
 #error "LWPKT_CFG_CRC32 must be disabled if LWPKT_CFG_USE_CRC is not enabled"
 #endif
-
-#define LWPKT_IS_VALID(pkt)  ((pkt) != NULL)
 
 /* Start and STOP bytes definition */
 #define LWPKT_START_BYTE     0xAAU
@@ -81,15 +79,16 @@
 #define LWPKT_CMD_MAX_ENC_BYTES   LWPKT_VAR_LEN_MAX_ENC_BYTES(0xFFFFFFFFUL)
 #define LWPKT_FLAGS_MAX_ENC_BYTES LWPKT_VAR_LEN_MAX_ENC_BYTES(0xFFFFFFFFUL)
 
+/* Longest possible header: START, FROM, TO, FLAGS, CMD and LEN (LEN sized for any 32-bit value) */
+#define LWPKT_HDR_MAX_LEN                                                                                              \
+    (1U + 2U * LWPKT_ADDR_MAX_ENC_BYTES + LWPKT_FLAGS_MAX_ENC_BYTES + LWPKT_CMD_MAX_ENC_BYTES                          \
+     + LWPKT_VAR_LEN_MAX_ENC_BYTES(0xFFFFFFFFUL))
+
+/* Longest possible footer: CRC-32 and STOP */
+#define LWPKT_FTR_MAX_LEN (4U + 1U)
+
 #if LWPKT_CFG_USE_CRC
 #define INIT_CRC(pkt, crc) prv_crc_init((pkt), (crc))
-#define WRITE_AND_ADD_IN_TO_CRC(pkt, crc, data, len)                                                                   \
-    do {                                                                                                               \
-        lwrb_write((pkt)->tx_rb, (data), (len));                                                                       \
-        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {                           \
-            prv_crc_in((pkt), (crc), (data), (len));                                                                   \
-        }                                                                                                              \
-    } while (0)
 #define ADD_IN_TO_CRC(pkt, crc, val, len)                                                                              \
     do {                                                                                                               \
         if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {                           \
@@ -97,15 +96,9 @@
         }                                                                                                              \
     } while (0)
 #define CRC_DATA_LEN(pkt) (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CRC32, LWPKT_FLAG_CRC32) ? 4 : 1)
-#define WRITE_BYTES_VAR_ENCODED(pkt, var_num, crc_obj) prv_write_bytes_var_encoded((pkt), (var_num), (crc_obj))
 #else /* LWPKT_CFG_USE_CRC */
 #define INIT_CRC(pkt, crc)
-#define WRITE_AND_ADD_IN_TO_CRC(pkt, crc, data, len)                                                                   \
-    do {                                                                                                               \
-        lwrb_write((pkt)->tx_rb, (data), (len));                                                                       \
-    } while (0)
 #define ADD_IN_TO_CRC(pkt, crc, val, len)
-#define WRITE_BYTES_VAR_ENCODED(pkt, var_num, crc_obj) prv_write_bytes_var_encoded((pkt), (var_num))
 #endif /* !LWPKT_CFG_USE_CRC */
 
 #if LWPKT_CFG_USE_EVT
@@ -166,7 +159,7 @@ prv_pkt_set_state(lwpkt_t* pkt, lwpkt_state_t state) {
 /**
  * \brief           Reset the internal structure
  *
- * \param           pkt
+ * \param           pkt: LwPKT object to reset
  */
 static void
 prv_pkt_reset(lwpkt_t* pkt) {
@@ -186,7 +179,7 @@ prv_pkt_reset(lwpkt_t* pkt) {
  */
 static uint32_t
 prv_crc_calc_one(uint32_t crc_curr, uint32_t new_entry, uint32_t poly) {
-    for (uint8_t j = 0; j < 8U; ++j) {
+    for (uint8_t bit_idx = 0; bit_idx < 8U; ++bit_idx) {
         uint8_t mix = (uint8_t)(crc_curr ^ new_entry) & 0x01U;
         crc_curr >>= 1U;
         if (mix > 0) {
@@ -206,14 +199,14 @@ prv_crc_calc_one(uint32_t crc_curr, uint32_t new_entry, uint32_t poly) {
  * \return          Current CRC calculated value after all bytes or `0` on error input data
  */
 static uint32_t
-prv_crc_in(lwpkt_t* pkt, lwpkt_crc_t* crcobj, const void* inp, const size_t len) {
+prv_crc_in(const lwpkt_t* pkt, lwpkt_crc_t* crcobj, const void* inp, const size_t len) {
     const uint8_t* p_data = inp;
 
     if (crcobj == NULL || p_data == NULL || len == 0) {
         return 0;
     }
 
-    for (size_t i = 0; i < len; ++i, ++p_data) {
+    for (size_t idx = 0; idx < len; ++idx, ++p_data) {
         crcobj->crc = prv_crc_calc_one(
             crcobj->crc, *p_data,
             CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CRC32, LWPKT_FLAG_CRC32) ? CRC_POLY_32 : CRC_POLY_8);
@@ -230,7 +223,7 @@ prv_crc_in(lwpkt_t* pkt, lwpkt_crc_t* crcobj, const void* inp, const size_t len)
  * \return          CRC result
  */
 static uint32_t
-prv_crc_finish(lwpkt_t* pkt, lwpkt_crc_t* crcobj) {
+prv_crc_finish(const lwpkt_t* pkt, lwpkt_crc_t* crcobj) {
     if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CRC32, LWPKT_FLAG_CRC32)) {
         crcobj->crc ^= 0xFFFFFFFFUL;
     }
@@ -243,7 +236,7 @@ prv_crc_finish(lwpkt_t* pkt, lwpkt_crc_t* crcobj) {
  * \param[in]       crcobj: CRC instance
  */
 static void
-prv_crc_init(lwpkt_t* pkt, lwpkt_crc_t* crcobj) {
+prv_crc_init(const lwpkt_t* pkt, lwpkt_crc_t* crcobj) {
     (void)pkt;
     LWPKT_MEMSET(crcobj, 0x00, sizeof(*crcobj));
 
@@ -256,30 +249,178 @@ prv_crc_init(lwpkt_t* pkt, lwpkt_crc_t* crcobj) {
 #endif /* LWPKT_CFG_USE_CRC */
 
 /**
- * \brief           Write data to the output stream, with variable length array
- *
- *                  The parameters are different according to the CRC enabled/disabled status
- *
- * \param           pkt: Packet object
- * \param           var_num: Number to encode
- * \param           crc: CRC object
- * \return          Number of bytes used to encode the number
+ * \brief           Values of the header fields of one outgoing packet.
+ *                  Fields of disabled features are ignored.
  */
-static uint8_t
-prv_write_bytes_var_encoded(lwpkt_t* pkt, uint32_t var_num
-#if LWPKT_CFG_USE_CRC
-                            ,
-                            lwpkt_crc_t* crc
-#endif /* LWPKT_CFG_USE_CRC */
-) {
-    uint8_t cnt = 0;
+typedef struct {
+    uint32_t from;  /*!< Sender address */
+    uint32_t to;    /*!< Receiver address */
+    uint32_t flags; /*!< Custom flags */
+    uint32_t cmd;   /*!< Command */
+    size_t len;     /*!< Payload length */
+} prv_hdr_fields_t;
+
+/**
+ * \brief           Encode a number as 7-bit groups, least significant group first,
+ *                  with the MSB set on every byte but the last one
+ * \param[in]       value: Number to encode
+ * \param[out]      out: Output buffer, at least 5 bytes
+ * \return          Number of bytes written
+ */
+static size_t
+prv_encode_var(uint32_t value, uint8_t* out) {
+    size_t cnt = 0;
     do {
-        uint8_t byt = (var_num & LWPKT_7LSB_BITS_MASK) | (var_num > LWPKT_7LSB_BITS_MASK ? LWPKT_MSB_BIT : 0);
-        WRITE_AND_ADD_IN_TO_CRC(pkt, crc, &byt, 1);
-        var_num >>= (uint8_t)7U;
-        ++cnt;
-    } while (var_num > 0);
+        out[cnt++] = (uint8_t)((value & LWPKT_7LSB_BITS_MASK) | (value > LWPKT_7LSB_BITS_MASK ? LWPKT_MSB_BIT : 0U));
+        value >>= 7U;
+    } while (value > 0U);
     return cnt;
+}
+
+/**
+ * \brief           Calculate header and footer length of a packet,
+ *                  according to the features enabled for the instance.
+ *
+ *                  This is the only place that knows the packet layout sizes:
+ *                  every write function and the maximum size functions use it.
+ *
+ * \param[in]       pkt: Packet instance
+ * \param[in]       fields: Header field values
+ * \param[out]      hdr_len: Header length: START, FROM, TO, FLAGS, CMD and LEN
+ * \param[out]      ftr_len: Footer length: CRC and STOP
+ */
+static void
+prv_calc_hdr_ftr_len(const lwpkt_t* pkt, const prv_hdr_fields_t* fields, size_t* hdr_len, size_t* ftr_len) {
+    size_t hdr = 1U; /* START */
+    size_t ftr = 1U; /* STOP */
+
+    (void)pkt;
+#if LWPKT_CFG_USE_ADDR
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_ADDR, LWPKT_FLAG_USE_ADDR)) {
+        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
+            hdr += prv_calc_num_bytes_for_len(fields->from) + prv_calc_num_bytes_for_len(fields->to);
+        } else {
+            hdr += 2U;
+        }
+    }
+#endif /* LWPKT_CFG_USE_ADDR */
+#if LWPKT_CFG_USE_FLAGS
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_FLAGS, LWPKT_FLAG_USE_FLAGS)) {
+        hdr += prv_calc_num_bytes_for_len(fields->flags);
+    }
+#endif /* LWPKT_CFG_USE_FLAGS */
+#if LWPKT_CFG_USE_CMD
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CMD, LWPKT_FLAG_USE_CMD)) {
+        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CMD_EXTENDED, LWPKT_FLAG_CMD_EXTENDED)) {
+            hdr += prv_calc_num_bytes_for_len(fields->cmd);
+        } else {
+            hdr += 1U;
+        }
+    }
+#endif /* LWPKT_CFG_USE_CMD */
+    hdr += prv_calc_num_bytes_for_len((uint32_t)fields->len);
+#if LWPKT_CFG_USE_CRC
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {
+        ftr += CRC_DATA_LEN(pkt);
+    }
+#endif /* LWPKT_CFG_USE_CRC */
+
+    *hdr_len = hdr;
+    *ftr_len = ftr;
+}
+
+/**
+ * \brief           Write the packet header: START, FROM, TO, FLAGS, CMD and LEN
+ * \param[in]       pkt: Packet instance
+ * \param[in]       fields: Header field values
+ * \param[out]      out: Output buffer, as long as \ref prv_calc_hdr_ftr_len says
+ * \return          Number of bytes written
+ */
+static size_t
+prv_build_header(const lwpkt_t* pkt, const prv_hdr_fields_t* fields, uint8_t* out) {
+    size_t pos = 0;
+
+    (void)pkt;
+    /* Start byte */
+    out[pos++] = LWPKT_START_BYTE;
+
+#if LWPKT_CFG_USE_ADDR
+    /* Address fields */
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_ADDR, LWPKT_FLAG_USE_ADDR)) {
+        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
+            pos += prv_encode_var(fields->from, &out[pos]);
+            pos += prv_encode_var(fields->to, &out[pos]);
+        } else {
+            out[pos++] = (uint8_t)fields->from;
+            out[pos++] = (uint8_t)fields->to;
+        }
+    }
+#endif /* LWPKT_CFG_USE_ADDR */
+#if LWPKT_CFG_USE_FLAGS
+    /* Flags field */
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_FLAGS, LWPKT_FLAG_USE_FLAGS)) {
+        pos += prv_encode_var(fields->flags, &out[pos]);
+    }
+#endif /* LWPKT_CFG_USE_FLAGS */
+#if LWPKT_CFG_USE_CMD
+    /* Command field */
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CMD, LWPKT_FLAG_USE_CMD)) {
+        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CMD_EXTENDED, LWPKT_FLAG_CMD_EXTENDED)) {
+            pos += prv_encode_var(fields->cmd, &out[pos]);
+        } else {
+            out[pos++] = (uint8_t)fields->cmd;
+        }
+    }
+#endif /* LWPKT_CFG_USE_CMD */
+
+    /* Data length */
+    pos += prv_encode_var((uint32_t)fields->len, &out[pos]);
+    return pos;
+}
+
+/**
+ * \brief           Write the packet footer: CRC and STOP
+ *
+ *                  The CRC covers the header without its START byte, followed by the data.
+ *
+ * \param[in]       pkt: Packet instance
+ * \param[in]       hdr: Header, as written by \ref prv_build_header
+ * \param[in]       hdr_len: Header length
+ * \param[in]       data: Payload, may be `NULL` when `len == 0`
+ * \param[in]       len: Payload length
+ * \param[out]      out: Output buffer, as long as \ref prv_calc_hdr_ftr_len says
+ * \return          Number of bytes written
+ */
+static size_t
+prv_build_footer(const lwpkt_t* pkt, const uint8_t* hdr, size_t hdr_len, const uint8_t* data, size_t len,
+                 uint8_t* out) {
+    size_t pos = 0;
+
+#if LWPKT_CFG_USE_CRC
+    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {
+        lwpkt_crc_t crc;
+        uint32_t crc_val;
+
+        /* Compute the CRC over all data */
+        prv_crc_init(pkt, &crc);
+        prv_crc_in(pkt, &crc, &hdr[1], hdr_len - 1U);
+        prv_crc_in(pkt, &crc, data, len);
+        crc_val = prv_crc_finish(pkt, &crc);
+
+        /* Sent LSB first */
+        for (size_t idx = 0; idx < CRC_DATA_LEN(pkt); ++idx, crc_val >>= 8U) {
+            out[pos++] = (uint8_t)(crc_val & 0xFFU);
+        }
+    }
+#else  /* LWPKT_CFG_USE_CRC */
+    (void)pkt;
+    (void)hdr;
+    (void)hdr_len;
+    (void)data;
+    (void)len;
+#endif /* !LWPKT_CFG_USE_CRC */
+    out[pos++] = LWPKT_STOP_BYTE;
+    return pos;
 }
 
 /**
@@ -376,9 +517,16 @@ prv_go_to_next_packet_rx_state(lwpkt_t* pkt) {
 
 /**
  * \brief           Initialize packet instance and set device address
+ *
+ *                  Either ringbuffer may be `NULL` when the instance does not need it:
+ *                   - `tx_rb` is only used by \ref lwpkt_write. Set it to `NULL` when packets
+ *                     are only built with \ref lwpkt_write_inplace
+ *                   - `rx_rb` is only used by \ref lwpkt_read and \ref lwpkt_process.
+ *                     Set it to `NULL` for a transmit-only instance
+ *
  * \param[in]       pkt: Packet instance
- * \param[in]       tx_rb: TX LwRB instance for data write
- * \param[in]       rx_rb: RX LwRB instance for data read
+ * \param[in]       tx_rb: TX LwRB instance for data write, `NULL` if not used
+ * \param[in]       rx_rb: RX LwRB instance for data read, `NULL` if not used
  * \return          \ref lwpktOK on success, member of \ref lwpktr_t otherwise
  */
 lwpktr_t
@@ -407,7 +555,7 @@ lwpkt_init(lwpkt_t* pkt, lwrb_t* tx_rb, lwrb_t* rx_rb) {
  */
 lwpktr_t
 lwpkt_set_addr(lwpkt_t* pkt, lwpkt_addr_t addr) {
-    if (!LWPKT_IS_VALID(pkt)) {
+    if (pkt == NULL) {
         return lwpktERR;
     }
     pkt->addr = addr;
@@ -427,26 +575,29 @@ lwpkt_set_addr(lwpkt_t* pkt, lwpkt_addr_t addr) {
  *                  Use \ref lwpkt_process function instead
  *
  * \param[in]       pkt: Packet instance
- * \return          \ref lwpktVALID when packet valid, member of \ref lwpktr_t otherwise
+ * \return          \ref lwpktVALID when packet valid, \ref lwpktERR when the instance
+ *                      has no RX ringbuffer, member of \ref lwpktr_t otherwise
  */
 lwpktr_t
 lwpkt_read(lwpkt_t* pkt) {
     lwpktr_t res = lwpktOK;
-    uint8_t b, e = 0;
+    uint8_t rx_byte, data_read = 0;
 
-    if (!LWPKT_IS_VALID(pkt)) {
+    if (pkt == NULL || pkt->rx_rb == NULL) {
         return lwpktERR;
     }
 
     SEND_EVT(pkt, LWPKT_EVT_PRE_READ);
 
-    /* Process bytes from RX ringbuffer */
-    /* Read byte by byte and go through state machine */
-    while (lwrb_read(pkt->rx_rb, &b, 1) == 1) {
-        e = 1;
+    /*
+     * Process bytes from RX ringbuffer, one byte per state machine step.
+     * Only the DATA state takes more: the whole payload as far as available.
+     */
+    while (lwrb_read_byte(pkt->rx_rb, &rx_byte)) {
+        data_read = 1;
         switch (pkt->m.state) {
             case LWPKT_STATE_START: {
-                if (b == LWPKT_START_BYTE) {
+                if (rx_byte == LWPKT_START_BYTE) {
                     prv_pkt_reset(pkt); /* Reset instance and make it ready for receiving */
                     INIT_CRC(pkt, &pkt->m.crc);
                     prv_go_to_next_packet_rx_state(pkt);
@@ -455,11 +606,11 @@ lwpkt_read(lwpkt_t* pkt) {
             }
 #if LWPKT_CFG_USE_ADDR
             case LWPKT_STATE_FROM: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-                    pkt->m.from |= (uint8_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                    if ((b & LWPKT_MSB_BIT) == 0x00) {
+                    pkt->m.from |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    if ((rx_byte & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_ADDR_MAX_ENC_BYTES) {
                         /* Too many continuation bytes */
@@ -468,17 +619,17 @@ lwpkt_read(lwpkt_t* pkt) {
                         goto retpre;
                     }
                 } else {
-                    pkt->m.from = b;
+                    pkt->m.from = rx_byte;
                     prv_go_to_next_packet_rx_state(pkt);
                 }
                 break;
             }
             case LWPKT_STATE_TO: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-                    pkt->m.to |= (uint8_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                    if ((b & LWPKT_MSB_BIT) == 0x00) {
+                    pkt->m.to |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    if ((rx_byte & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_ADDR_MAX_ENC_BYTES) {
                         /* Too many continuation bytes */
@@ -487,7 +638,7 @@ lwpkt_read(lwpkt_t* pkt) {
                         goto retpre;
                     }
                 } else {
-                    pkt->m.to = b;
+                    pkt->m.to = rx_byte;
                     prv_go_to_next_packet_rx_state(pkt);
                 }
                 break;
@@ -495,10 +646,10 @@ lwpkt_read(lwpkt_t* pkt) {
 #endif /* LWPKT_CFG_USE_ADDR */
 #if LWPKT_CFG_USE_FLAGS
             case LWPKT_STATE_FLAGS: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1U);
 
-                pkt->m.flags |= (b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                if ((b & LWPKT_MSB_BIT) == 0) {
+                pkt->m.flags |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                if ((rx_byte & LWPKT_MSB_BIT) == 0) {
                     prv_go_to_next_packet_rx_state(pkt);
                 } else if (pkt->m.index >= LWPKT_FLAGS_MAX_ENC_BYTES) {
                     /* Too many continuation bytes */
@@ -511,11 +662,11 @@ lwpkt_read(lwpkt_t* pkt) {
 #endif /* LWPKT_CFG_USE_FLAGS */
 #if LWPKT_CFG_USE_CMD
             case LWPKT_STATE_CMD: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CMD_EXTENDED, LWPKT_FLAG_CMD_EXTENDED)) {
-                    pkt->m.cmd |= (uint8_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                    if ((b & LWPKT_MSB_BIT) == 0x00) {
+                    pkt->m.cmd |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    if ((rx_byte & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_CMD_MAX_ENC_BYTES) {
                         /* Too many continuation bytes */
@@ -524,17 +675,17 @@ lwpkt_read(lwpkt_t* pkt) {
                         goto retpre;
                     }
                 } else {
-                    pkt->m.cmd = b;
+                    pkt->m.cmd = rx_byte;
                     prv_go_to_next_packet_rx_state(pkt);
                 }
                 break;
             }
 #endif /* LWPKT_CFG_USE_CMD */
             case LWPKT_STATE_LEN: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1U);
 
-                pkt->m.len |= (b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                if ((b & LWPKT_MSB_BIT) == 0) {
+                pkt->m.len |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                if ((rx_byte & LWPKT_MSB_BIT) == 0) {
                     /* Last length byte received - final value must still fit the data buffer */
                     if (pkt->m.len > sizeof(pkt->data)) {
                         prv_pkt_reset(pkt);
@@ -552,8 +703,12 @@ lwpkt_read(lwpkt_t* pkt) {
             }
             case LWPKT_STATE_DATA: {
                 if (pkt->m.index < sizeof(pkt->data)) {
-                    pkt->data[pkt->m.index++] = b;
-                    ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
+                    size_t chunk_start = pkt->m.index;
+
+                    /* Store the byte already read, then the rest of the payload directly, as much as is available */
+                    pkt->data[pkt->m.index++] = rx_byte;
+                    pkt->m.index += lwrb_read(pkt->rx_rb, &pkt->data[pkt->m.index], pkt->m.len - pkt->m.index);
+                    ADD_IN_TO_CRC(pkt, &pkt->m.crc, &pkt->data[chunk_start], pkt->m.index - chunk_start);
                     if (pkt->m.index == pkt->m.len) {
                         prv_go_to_next_packet_rx_state(pkt);
                     }
@@ -567,7 +722,7 @@ lwpkt_read(lwpkt_t* pkt) {
 #if LWPKT_CFG_USE_CRC
             case LWPKT_STATE_CRC: {
                 if (pkt->m.index < CRC_DATA_LEN(pkt)) {
-                    pkt->m.crc_data |= b << (8 * pkt->m.index);
+                    pkt->m.crc_data |= (uint32_t)rx_byte << (8U * pkt->m.index);
                     ++pkt->m.index;
                 }
 
@@ -589,7 +744,7 @@ lwpkt_read(lwpkt_t* pkt) {
 #endif /* LWPKT_CFG_USE_CRC */
             case LWPKT_STATE_STOP: {
                 prv_go_to_next_packet_rx_state(pkt);
-                if (b == LWPKT_STOP_BYTE) {
+                if (rx_byte == LWPKT_STOP_BYTE) {
                     res = lwpktVALID; /* Packet fully valid, take data from it */
                     goto retpre;
                 } else {
@@ -607,7 +762,7 @@ lwpkt_read(lwpkt_t* pkt) {
     res = (pkt->m.state == LWPKT_STATE_START) ? lwpktWAITDATA : lwpktINPROG;
 retpre:
     SEND_EVT(pkt, LWPKT_EVT_POST_READ);
-    if (e) {
+    if (data_read) {
         SEND_EVT(pkt, LWPKT_EVT_READ); /* Send read event */
     }
     return res;
@@ -654,10 +809,12 @@ lwpkt_process(lwpkt_t* pkt, uint32_t time) {
  * \brief           Write packet data to TX ringbuffer
  * \param[in]       pkt: Packet instance
  * \param[in]       to: End device address
+ * \param[in]       flags: Custom flags
  * \param[in]       cmd: Packet command
  * \param[in]       data: Pointer to input data. Set to `NULL` if not used
  * \param[in]       len: Length of input data. Must be set to `0` if `data == NULL`
- * \return          \ref lwpktOK on success, member of \ref lwpktr_t otherwise
+ * \return          \ref lwpktOK on success, \ref lwpktERR when the instance has no TX ringbuffer,
+ *                      member of \ref lwpktr_t otherwise
  */
 lwpktr_t
 lwpkt_write(lwpkt_t* pkt,
@@ -671,147 +828,194 @@ lwpkt_write(lwpkt_t* pkt,
             uint32_t cmd,
 #endif /* LWPKT_CFG_USE_CMD || __DOXYGEN__ */
             const void* data, size_t len) {
+    prv_hdr_fields_t fields = {0};
+    uint8_t hdr[LWPKT_HDR_MAX_LEN], ftr[LWPKT_FTR_MAX_LEN];
+    size_t hdr_len = 0, ftr_len = 0;
     lwpktr_t res = lwpktOK;
-#if LWPKT_CFG_USE_CRC
-    lwpkt_crc_t crc;
-#endif /* LWPKT_CFG_USE_CRC */
-    size_t org_len = len;
-    uint8_t b;
 
-    if (!LWPKT_IS_VALID(pkt)) {
+    if (pkt == NULL || pkt->tx_rb == NULL || (data == NULL && len > 0)) {
         return lwpktERR;
     }
 
+    /* Load the fields */
+#if LWPKT_CFG_USE_ADDR
+    fields.from = pkt->addr;
+    fields.to = to;
+#endif /* LWPKT_CFG_USE_ADDR */
+#if LWPKT_CFG_USE_FLAGS
+    fields.flags = flags;
+#endif /* LWPKT_CFG_USE_FLAGS */
+#if LWPKT_CFG_USE_CMD
+    fields.cmd = cmd;
+#endif /* LWPKT_CFG_USE_CMD */
+    fields.len = len;
+
     SEND_EVT(pkt, LWPKT_EVT_PRE_WRITE);
 
-    if (data == NULL && len > 0) {
-        res = lwpktERR;
-        goto fast_return;
+    /* The whole packet must fit, a partial packet is never written */
+    prv_calc_hdr_ftr_len(pkt, &fields, &hdr_len, &ftr_len);
+    if (lwrb_get_free(pkt->tx_rb) >= (hdr_len + len + ftr_len)) {
+        /* Build header in the header and footer in the footer */
+        prv_build_header(pkt, &fields, hdr);
+        prv_build_footer(pkt, hdr, hdr_len, data, len, ftr);
+
+        /* Write all data to the buffer now */
+        lwrb_write(pkt->tx_rb, hdr, hdr_len);
+        if (len > 0) {
+            lwrb_write(pkt->tx_rb, data, len);
+        }
+        lwrb_write(pkt->tx_rb, ftr, ftr_len);
     } else {
-        /* Check for required memory for packet */
-        size_t min_mem = 2U;
-
-#if LWPKT_CFG_USE_ADDR
-        /* Addresses */
-        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_ADDR, LWPKT_FLAG_USE_ADDR)) {
-            if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-                min_mem += prv_calc_num_bytes_for_len(pkt->addr);
-                min_mem += prv_calc_num_bytes_for_len(to);
-            } else {
-                min_mem += 2U; /* Static configuration */
-            }
-        }
-#endif /* LWPKT_CFG_USE_ADDR */
-
-#if LWPKT_CFG_USE_FLAGS
-        /* Flags */
-        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_FLAGS, LWPKT_FLAG_USE_FLAGS)) {
-            min_mem += prv_calc_num_bytes_for_len(flags);
-        }
-#endif /* LWPKT_CFG_USE_FLAGS */
-
-#if LWPKT_CFG_USE_CMD
-        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CMD, LWPKT_FLAG_USE_CMD)) {
-            if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CMD_EXTENDED, LWPKT_FLAG_CMD_EXTENDED)) {
-                min_mem += prv_calc_num_bytes_for_len(cmd);
-            } else {
-                ++min_mem; /* Static configuration */
-            }
-        }
-#endif /* LWPKT_CFG_USE_FLAGS */
-
-        /* Encode data length number + add actual data space requirement */
-        min_mem += prv_calc_num_bytes_for_len(len);
-        min_mem += len; /* Data length */
-
-#if LWPKT_CFG_USE_CRC
-        /* CRC part */
-        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {
-            min_mem += CRC_DATA_LEN(pkt);
-        }
-#endif /* LWPKT_CFG_USE_CRC */
-
-        /* Verify enough memory */
-        if (lwrb_get_free(pkt->tx_rb) < min_mem) {
-            res = lwpktERRMEM;
-            goto fast_return;
-        }
+        res = lwpktERRMEM;
     }
-
-#if LWPKT_CFG_USE_CRC
-    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {
-        prv_crc_init(pkt, &crc);
-    }
-#endif /* LWPKT_CFG_USE_CRC */
-
-    /* Start byte */
-    b = LWPKT_START_BYTE;
-    lwrb_write(pkt->tx_rb, &b, 1U);
-
-#if LWPKT_CFG_USE_ADDR
-    /* Add addresses */
-    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_ADDR, LWPKT_FLAG_USE_ADDR)) {
-        if (0) {
-#if LWPKT_CFG_ADDR_EXTENDED
-        } else if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-            WRITE_BYTES_VAR_ENCODED(pkt, pkt->addr, &crc);
-            WRITE_BYTES_VAR_ENCODED(pkt, to, &crc);
-#endif /* !LWPKT_CFG_ADDR_EXTENDED */
-        } else {
-            WRITE_AND_ADD_IN_TO_CRC(pkt, &crc, &pkt->addr, 1);
-            WRITE_AND_ADD_IN_TO_CRC(pkt, &crc, &to, 1);
-        }
-    }
-#endif /* LWPKT_CFG_USE_ADDR */
-
-#if LWPKT_CFG_USE_FLAGS
-    /* Flags part */
-    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_FLAGS, LWPKT_FLAG_USE_FLAGS)) {
-        WRITE_BYTES_VAR_ENCODED(pkt, flags, &crc);
-    }
-#endif
-
-#if LWPKT_CFG_USE_CMD
-    /* CMD byte */
-    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CMD, LWPKT_FLAG_USE_CMD)) {
-        if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CMD_EXTENDED, LWPKT_FLAG_CMD_EXTENDED)) {
-            WRITE_BYTES_VAR_ENCODED(pkt, cmd, &crc);
-        } else {
-            WRITE_AND_ADD_IN_TO_CRC(pkt, &crc, &cmd, 1);
-        }
-    }
-#endif /* LWPKT_CFG_USE_CMD */
-
-    /* Length bytes */
-    WRITE_BYTES_VAR_ENCODED(pkt, len, &crc);
-
-    /* Data bytes, but only if length more than 0 */
-    if (org_len > 0) {
-        WRITE_AND_ADD_IN_TO_CRC(pkt, &crc, data, org_len);
-    }
-
-#if LWPKT_CFG_USE_CRC
-    /* CRC byte */
-    if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_USE_CRC, LWPKT_FLAG_USE_CRC)) {
-        uint32_t crc_data = prv_crc_finish(pkt, &crc);
-        for (size_t i = 0; i < CRC_DATA_LEN(pkt); ++i, crc_data >>= 8UL) {
-            uint8_t byt = crc_data & 0xFFUL;
-            lwrb_write(pkt->tx_rb, &byt, 1);
-        }
-    }
-#endif /* LWPKT_CFG_USE_CRC */
-
-    /* Stop byte */
-    b = LWPKT_STOP_BYTE;
-    lwrb_write(pkt->tx_rb, &b, 1U);
-
-fast_return:
-    /* Final step to notify app */
-    SEND_EVT(pkt, LWPKT_EVT_POST_WRITE); /* Release write event */
+    SEND_EVT(pkt, LWPKT_EVT_POST_WRITE);
     if (res == lwpktOK) {
-        SEND_EVT(pkt, LWPKT_EVT_WRITE); /* Send write event */
+        SEND_EVT(pkt, LWPKT_EVT_WRITE);
     }
     return res;
+}
+
+/**
+ * \brief           Build a complete packet around data that is already in the user buffer,
+ *                  without copying the data
+ *
+ *                  Header is written directly in front of `data`, footer directly after it:
+ *
+ *                      [ ... headroom ... | header | data (len) | footer | ... tailroom ... ]
+ *                                         ^ out_ptr
+ *                                         |<-------------- out_len -------------->|
+ *
+ *                  Nothing is written to the TX ringbuffer and no events are sent:
+ *                  sending the packet, and any locking around it, is up to the application.
+ *
+ *                  Use \ref lwpkt_get_max_header_size and \ref lwpkt_get_max_footer_size
+ *                  to size the headroom and tailroom.
+ *
+ * \param[in]       pkt: Packet instance, provides the enabled features and the "from" address
+ * \param[in]       to: End device address
+ * \param[in]       flags: Custom flags
+ * \param[in]       cmd: Packet command
+ * \param[in,out]   data: Payload, inside a buffer with `headroom_before` bytes in front of it
+ *                      and `tailroom_after` bytes after `data + len`. Must not be `NULL`, even if `len == 0`
+ * \param[in]       len: Payload length
+ * \param[in]       headroom_before: Bytes available in front of `data`
+ * \param[in]       tailroom_after: Bytes available after `data + len`
+ * \param[out]      out_ptr: Set to the first byte of the packet, `NULL` on failure
+ * \param[out]      out_len: Set to the packet length, `0` on failure
+ * \return          \ref lwpktOK on success, \ref lwpktERRMEM when headroom or tailroom is too small,
+ *                      \ref lwpktERR on invalid parameters
+ */
+lwpktr_t
+lwpkt_write_inplace(const lwpkt_t* pkt,
+#if LWPKT_CFG_USE_ADDR || __DOXYGEN__
+                    lwpkt_addr_t to,
+#endif /* LWPKT_CFG_USE_ADDR || __DOXYGEN__ */
+#if LWPKT_CFG_USE_FLAGS || __DOXYGEN__
+                    uint32_t flags,
+#endif /* LWPKT_CFG_USE_FLAGS || __DOXYGEN__ */
+#if LWPKT_CFG_USE_CMD || __DOXYGEN__
+                    uint32_t cmd,
+#endif /* LWPKT_CFG_USE_CMD || __DOXYGEN__ */
+                    uint8_t* data, size_t len, size_t headroom_before, size_t tailroom_after, uint8_t** out_ptr,
+                    size_t* out_len) {
+    prv_hdr_fields_t fields = {0};
+    size_t hdr_len, ftr_len;
+    uint8_t* hdr;
+
+    if (out_ptr != NULL) {
+        *out_ptr = NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (pkt == NULL || data == NULL || out_ptr == NULL || out_len == NULL) {
+        return lwpktERR;
+    }
+
+#if LWPKT_CFG_USE_ADDR
+    fields.from = pkt->addr;
+    fields.to = to;
+#endif /* LWPKT_CFG_USE_ADDR */
+#if LWPKT_CFG_USE_FLAGS
+    fields.flags = flags;
+#endif /* LWPKT_CFG_USE_FLAGS */
+#if LWPKT_CFG_USE_CMD
+    fields.cmd = cmd;
+#endif /* LWPKT_CFG_USE_CMD */
+    fields.len = len;
+
+    prv_calc_hdr_ftr_len(pkt, &fields, &hdr_len, &ftr_len);
+    if (hdr_len > headroom_before || ftr_len > tailroom_after) {
+        return lwpktERRMEM;
+    }
+
+    hdr = data - hdr_len;
+    prv_build_header(pkt, &fields, hdr);
+    prv_build_footer(pkt, hdr, hdr_len, data, len, &data[len]);
+
+    *out_ptr = hdr;
+    *out_len = hdr_len + len + ftr_len;
+    return lwpktOK;
+}
+
+/**
+ * \brief           Calculate the largest header and footer the instance can produce,
+ *                  with its currently enabled features
+ * \param[in]       pkt: Packet instance
+ * \param[out]      hdr_len: Largest header length
+ * \param[out]      ftr_len: Largest footer length
+ */
+static void
+prv_calc_max_hdr_ftr_len(const lwpkt_t* pkt, size_t* hdr_len, size_t* ftr_len) {
+    /* Largest value of every field gives the longest encoding */
+    const prv_hdr_fields_t fields = {
+        .from = 0xFFFFFFFFUL,
+        .to = 0xFFFFFFFFUL,
+        .flags = 0xFFFFFFFFUL,
+        .cmd = 0xFFFFFFFFUL,
+        .len = LWPKT_CFG_MAX_DATA_LEN,
+    };
+    prv_calc_hdr_ftr_len(pkt, &fields, hdr_len, ftr_len);
+}
+
+/**
+ * \brief           Get the largest header a packet can have with the currently enabled features.
+ *
+ *                  Use it as headroom for \ref lwpkt_write_inplace.
+ *                  The result depends on the instance: dynamically disabled features take no room.
+ *
+ * \param[in]       pkt: Packet instance
+ * \return          Largest header length in bytes, `0` if `pkt` is `NULL`
+ */
+size_t
+lwpkt_get_max_header_size(const lwpkt_t* pkt) {
+    size_t hdr_len, ftr_len;
+
+    if (pkt == NULL) {
+        return 0;
+    }
+    prv_calc_max_hdr_ftr_len(pkt, &hdr_len, &ftr_len);
+    return hdr_len;
+}
+
+/**
+ * \brief           Get the largest footer a packet can have with the currently enabled features.
+ *
+ *                  Use it as tailroom for \ref lwpkt_write_inplace.
+ *                  The result depends on the instance: dynamically disabled features take no room.
+ *
+ * \param[in]       pkt: Packet instance
+ * \return          Largest footer length in bytes, `0` if `pkt` is `NULL`
+ */
+size_t
+lwpkt_get_max_footer_size(const lwpkt_t* pkt) {
+    size_t hdr_len, ftr_len;
+
+    if (pkt == NULL) {
+        return 0;
+    }
+    prv_calc_max_hdr_ftr_len(pkt, &hdr_len, &ftr_len);
+    return ftr_len;
 }
 
 /**
@@ -821,7 +1025,7 @@ fast_return:
  */
 lwpktr_t
 lwpkt_reset(lwpkt_t* pkt) {
-    if (!LWPKT_IS_VALID(pkt)) {
+    if (pkt == NULL) {
         return lwpktERR;
     }
     prv_pkt_reset(pkt);
@@ -838,7 +1042,7 @@ lwpkt_reset(lwpkt_t* pkt) {
  */
 lwpktr_t
 lwpkt_set_evt_fn(lwpkt_t* pkt, lwpkt_evt_fn evt_fn) {
-    if (!LWPKT_IS_VALID(pkt)) {
+    if (pkt == NULL) {
         return lwpktERR;
     }
     pkt->evt_fn = evt_fn;
@@ -859,7 +1063,7 @@ lwpkt_set_evt_fn(lwpkt_t* pkt, lwpkt_evt_fn evt_fn) {
  */
 void
 lwpkt_set_crc_enabled(lwpkt_t* pkt, uint8_t enable) {
-    if (LWPKT_IS_VALID(pkt)) {
+    if (pkt != NULL) {
         if (enable) {
             pkt->flags |= LWPKT_FLAG_USE_CRC;
         } else {
@@ -881,7 +1085,7 @@ lwpkt_set_crc_enabled(lwpkt_t* pkt, uint8_t enable) {
  */
 void
 lwpkt_set_crc32_enabled(lwpkt_t* pkt, uint8_t enable) {
-    if (LWPKT_IS_VALID(pkt)) {
+    if (pkt != NULL) {
         if (enable) {
             pkt->flags |= LWPKT_FLAG_CRC32;
         } else {
@@ -903,7 +1107,7 @@ lwpkt_set_crc32_enabled(lwpkt_t* pkt, uint8_t enable) {
  */
 void
 lwpkt_set_addr_enabled(lwpkt_t* pkt, uint8_t enable) {
-    if (LWPKT_IS_VALID(pkt)) {
+    if (pkt != NULL) {
         if (enable) {
             pkt->flags |= LWPKT_FLAG_USE_ADDR;
         } else {
@@ -925,7 +1129,7 @@ lwpkt_set_addr_enabled(lwpkt_t* pkt, uint8_t enable) {
  */
 void
 lwpkt_set_addr_extended_enabled(lwpkt_t* pkt, uint8_t enable) {
-    if (LWPKT_IS_VALID(pkt)) {
+    if (pkt != NULL) {
         if (enable) {
             pkt->flags |= LWPKT_FLAG_ADDR_EXTENDED;
         } else {
@@ -947,7 +1151,7 @@ lwpkt_set_addr_extended_enabled(lwpkt_t* pkt, uint8_t enable) {
  */
 void
 lwpkt_set_cmd_enabled(lwpkt_t* pkt, uint8_t enable) {
-    if (LWPKT_IS_VALID(pkt)) {
+    if (pkt != NULL) {
         if (enable) {
             pkt->flags |= LWPKT_FLAG_USE_CMD;
         } else {
@@ -969,7 +1173,7 @@ lwpkt_set_cmd_enabled(lwpkt_t* pkt, uint8_t enable) {
  */
 void
 lwpkt_set_cmd_extended_enabled(lwpkt_t* pkt, uint8_t enable) {
-    if (LWPKT_IS_VALID(pkt)) {
+    if (pkt != NULL) {
         if (enable) {
             pkt->flags |= LWPKT_FLAG_CMD_EXTENDED;
         } else {
@@ -991,7 +1195,7 @@ lwpkt_set_cmd_extended_enabled(lwpkt_t* pkt, uint8_t enable) {
  */
 void
 lwpkt_set_flags_enabled(lwpkt_t* pkt, uint8_t enable) {
-    if (LWPKT_IS_VALID(pkt)) {
+    if (pkt != NULL) {
         if (enable) {
             pkt->flags |= LWPKT_FLAG_USE_FLAGS;
         } else {
