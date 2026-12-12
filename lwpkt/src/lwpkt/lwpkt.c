@@ -593,7 +593,7 @@ lwpkt_read(lwpkt_t* pkt) {
      * Process bytes from RX ringbuffer, one byte per state machine step.
      * Only the DATA state takes more: the whole payload as far as available.
      */
-    while (lwrb_read(pkt->rx_rb, &rx_byte, 1) == 1) {
+    while (lwrb_read_byte(pkt->rx_rb, &rx_byte)) {
         data_read = 1;
         switch (pkt->m.state) {
             case LWPKT_STATE_START: {
