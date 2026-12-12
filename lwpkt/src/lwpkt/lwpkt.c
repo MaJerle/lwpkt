@@ -830,20 +830,14 @@ lwpkt_write(lwpkt_t* pkt,
             const void* data, size_t len) {
     prv_hdr_fields_t fields = {0};
     uint8_t hdr[LWPKT_HDR_MAX_LEN], ftr[LWPKT_FTR_MAX_LEN];
-    size_t hdr_len, ftr_len;
+    size_t hdr_len = 0, ftr_len = 0;
     lwpktr_t res = lwpktOK;
 
-    if (pkt == NULL || pkt->tx_rb == NULL) {
+    if (pkt == NULL || pkt->tx_rb == NULL || (data == NULL && len > 0)) {
         return lwpktERR;
     }
 
-    SEND_EVT(pkt, LWPKT_EVT_PRE_WRITE);
-
-    if (data == NULL && len > 0) {
-        res = lwpktERR;
-        goto fast_return;
-    }
-
+    /* Load the fields */
 #if LWPKT_CFG_USE_ADDR
     fields.from = pkt->addr;
     fields.to = to;
@@ -856,29 +850,27 @@ lwpkt_write(lwpkt_t* pkt,
 #endif /* LWPKT_CFG_USE_CMD */
     fields.len = len;
 
+    SEND_EVT(pkt, LWPKT_EVT_PRE_WRITE);
+
     /* The whole packet must fit, a partial packet is never written */
     prv_calc_hdr_ftr_len(pkt, &fields, &hdr_len, &ftr_len);
-    if (lwrb_get_free(pkt->tx_rb) < (hdr_len + len + ftr_len)) {
+    if (lwrb_get_free(pkt->tx_rb) >= (hdr_len + len + ftr_len)) {
+        /* Build header in the header and footer in the footer */
+        prv_build_header(pkt, &fields, hdr);
+        prv_build_footer(pkt, hdr, hdr_len, data, len, ftr);
+
+        /* Write all data to the buffer now */
+        lwrb_write(pkt->tx_rb, hdr, hdr_len);
+        if (len > 0) {
+            lwrb_write(pkt->tx_rb, data, len);
+        }
+        lwrb_write(pkt->tx_rb, ftr, ftr_len);
+    } else {
         res = lwpktERRMEM;
-        goto fast_return;
     }
-
-    /* Build header in the header and footer in the footer */
-    prv_build_header(pkt, &fields, hdr);
-    prv_build_footer(pkt, hdr, hdr_len, data, len, ftr);
-
-    /* Write all data to the buffer now */
-    lwrb_write(pkt->tx_rb, hdr, hdr_len);
-    if (len > 0) {
-        lwrb_write(pkt->tx_rb, data, len);
-    }
-    lwrb_write(pkt->tx_rb, ftr, ftr_len);
-
-fast_return:
-    /* Final step to notify app */
-    SEND_EVT(pkt, LWPKT_EVT_POST_WRITE); /* Release write event */
+    SEND_EVT(pkt, LWPKT_EVT_POST_WRITE);
     if (res == lwpktOK) {
-        SEND_EVT(pkt, LWPKT_EVT_WRITE); /* Send write event */
+        SEND_EVT(pkt, LWPKT_EVT_WRITE);
     }
     return res;
 }
