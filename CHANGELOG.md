@@ -2,6 +2,7 @@
 
 ## Develop
 
+- `lwpkt_read` copies the payload from the RX ringbuffer in one block instead of byte by byte
 - Add `lwpkt_write_inplace` to build a packet around data already in the user buffer, without copying it
 - Add `lwpkt_get_max_header_size` and `lwpkt_get_max_footer_size` to size the buffer for `lwpkt_write_inplace`
 - TX and RX ringbuffers are optional in `lwpkt_init`: pass `NULL` when not needed (TX for in-place write only, RX for a transmit-only instance)

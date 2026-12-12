@@ -581,7 +581,7 @@ lwpkt_set_addr(lwpkt_t* pkt, lwpkt_addr_t addr) {
 lwpktr_t
 lwpkt_read(lwpkt_t* pkt) {
     lwpktr_t res = lwpktOK;
-    uint8_t b, e = 0;
+    uint8_t rx_byte, data_read = 0;
 
     if (pkt == NULL || pkt->rx_rb == NULL) {
         return lwpktERR;
@@ -589,13 +589,15 @@ lwpkt_read(lwpkt_t* pkt) {
 
     SEND_EVT(pkt, LWPKT_EVT_PRE_READ);
 
-    /* Process bytes from RX ringbuffer */
-    /* Read byte by byte and go through state machine */
-    while (lwrb_read(pkt->rx_rb, &b, 1) == 1) {
-        e = 1;
+    /*
+     * Process bytes from RX ringbuffer, one byte per state machine step.
+     * Only the DATA state takes more: the whole payload as far as available.
+     */
+    while (lwrb_read(pkt->rx_rb, &rx_byte, 1) == 1) {
+        data_read = 1;
         switch (pkt->m.state) {
             case LWPKT_STATE_START: {
-                if (b == LWPKT_START_BYTE) {
+                if (rx_byte == LWPKT_START_BYTE) {
                     prv_pkt_reset(pkt); /* Reset instance and make it ready for receiving */
                     INIT_CRC(pkt, &pkt->m.crc);
                     prv_go_to_next_packet_rx_state(pkt);
@@ -604,11 +606,11 @@ lwpkt_read(lwpkt_t* pkt) {
             }
 #if LWPKT_CFG_USE_ADDR
             case LWPKT_STATE_FROM: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-                    pkt->m.from |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                    if ((b & LWPKT_MSB_BIT) == 0x00) {
+                    pkt->m.from |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    if ((rx_byte & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_ADDR_MAX_ENC_BYTES) {
                         /* Too many continuation bytes */
@@ -617,17 +619,17 @@ lwpkt_read(lwpkt_t* pkt) {
                         goto retpre;
                     }
                 } else {
-                    pkt->m.from = b;
+                    pkt->m.from = rx_byte;
                     prv_go_to_next_packet_rx_state(pkt);
                 }
                 break;
             }
             case LWPKT_STATE_TO: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-                    pkt->m.to |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                    if ((b & LWPKT_MSB_BIT) == 0x00) {
+                    pkt->m.to |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    if ((rx_byte & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_ADDR_MAX_ENC_BYTES) {
                         /* Too many continuation bytes */
@@ -636,7 +638,7 @@ lwpkt_read(lwpkt_t* pkt) {
                         goto retpre;
                     }
                 } else {
-                    pkt->m.to = b;
+                    pkt->m.to = rx_byte;
                     prv_go_to_next_packet_rx_state(pkt);
                 }
                 break;
@@ -644,10 +646,10 @@ lwpkt_read(lwpkt_t* pkt) {
 #endif /* LWPKT_CFG_USE_ADDR */
 #if LWPKT_CFG_USE_FLAGS
             case LWPKT_STATE_FLAGS: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1U);
 
-                pkt->m.flags |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                if ((b & LWPKT_MSB_BIT) == 0) {
+                pkt->m.flags |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                if ((rx_byte & LWPKT_MSB_BIT) == 0) {
                     prv_go_to_next_packet_rx_state(pkt);
                 } else if (pkt->m.index >= LWPKT_FLAGS_MAX_ENC_BYTES) {
                     /* Too many continuation bytes */
@@ -660,11 +662,11 @@ lwpkt_read(lwpkt_t* pkt) {
 #endif /* LWPKT_CFG_USE_FLAGS */
 #if LWPKT_CFG_USE_CMD
             case LWPKT_STATE_CMD: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CMD_EXTENDED, LWPKT_FLAG_CMD_EXTENDED)) {
-                    pkt->m.cmd |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                    if ((b & LWPKT_MSB_BIT) == 0x00) {
+                    pkt->m.cmd |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    if ((rx_byte & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_CMD_MAX_ENC_BYTES) {
                         /* Too many continuation bytes */
@@ -673,17 +675,17 @@ lwpkt_read(lwpkt_t* pkt) {
                         goto retpre;
                     }
                 } else {
-                    pkt->m.cmd = b;
+                    pkt->m.cmd = rx_byte;
                     prv_go_to_next_packet_rx_state(pkt);
                 }
                 break;
             }
 #endif /* LWPKT_CFG_USE_CMD */
             case LWPKT_STATE_LEN: {
-                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
+                ADD_IN_TO_CRC(pkt, &pkt->m.crc, &rx_byte, 1U);
 
-                pkt->m.len |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
-                if ((b & LWPKT_MSB_BIT) == 0) {
+                pkt->m.len |= (uint32_t)(rx_byte & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                if ((rx_byte & LWPKT_MSB_BIT) == 0) {
                     /* Last length byte received - final value must still fit the data buffer */
                     if (pkt->m.len > sizeof(pkt->data)) {
                         prv_pkt_reset(pkt);
@@ -701,8 +703,12 @@ lwpkt_read(lwpkt_t* pkt) {
             }
             case LWPKT_STATE_DATA: {
                 if (pkt->m.index < sizeof(pkt->data)) {
-                    pkt->data[pkt->m.index++] = b;
-                    ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
+                    size_t chunk_start = pkt->m.index;
+
+                    /* Store the byte already read, then the rest of the payload directly, as much as is available */
+                    pkt->data[pkt->m.index++] = rx_byte;
+                    pkt->m.index += lwrb_read(pkt->rx_rb, &pkt->data[pkt->m.index], pkt->m.len - pkt->m.index);
+                    ADD_IN_TO_CRC(pkt, &pkt->m.crc, &pkt->data[chunk_start], pkt->m.index - chunk_start);
                     if (pkt->m.index == pkt->m.len) {
                         prv_go_to_next_packet_rx_state(pkt);
                     }
@@ -716,7 +722,7 @@ lwpkt_read(lwpkt_t* pkt) {
 #if LWPKT_CFG_USE_CRC
             case LWPKT_STATE_CRC: {
                 if (pkt->m.index < CRC_DATA_LEN(pkt)) {
-                    pkt->m.crc_data |= (uint32_t)b << (8U * pkt->m.index);
+                    pkt->m.crc_data |= (uint32_t)rx_byte << (8U * pkt->m.index);
                     ++pkt->m.index;
                 }
 
@@ -738,7 +744,7 @@ lwpkt_read(lwpkt_t* pkt) {
 #endif /* LWPKT_CFG_USE_CRC */
             case LWPKT_STATE_STOP: {
                 prv_go_to_next_packet_rx_state(pkt);
-                if (b == LWPKT_STOP_BYTE) {
+                if (rx_byte == LWPKT_STOP_BYTE) {
                     res = lwpktVALID; /* Packet fully valid, take data from it */
                     goto retpre;
                 } else {
@@ -756,7 +762,7 @@ lwpkt_read(lwpkt_t* pkt) {
     res = (pkt->m.state == LWPKT_STATE_START) ? lwpktWAITDATA : lwpktINPROG;
 retpre:
     SEND_EVT(pkt, LWPKT_EVT_POST_READ);
-    if (e) {
+    if (data_read) {
         SEND_EVT(pkt, LWPKT_EVT_READ); /* Send read event */
     }
     return res;

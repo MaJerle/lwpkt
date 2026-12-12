@@ -58,6 +58,7 @@ static uint8_t tx_rb_data[RB_SIZE], rx_rb_data[RB_SIZE];
 typedef enum {
     FEED_WHOLE,          /*!< Whole stream in the RX buffer, then read */
     FEED_BYTE_BY_BYTE,   /*!< One byte per lwpkt_read call, like a slow UART */
+    FEED_CHUNKED,        /*!< FEED_CHUNK_SIZE bytes per lwpkt_read call, so payload reads stop and resume mid-way */
     FEED_GARBAGE_PREFIX, /*!< Bytes that are not a START byte in front of the stream */
     FEED_BACK_TO_BACK,   /*!< Stream twice in a row, only for valid packets */
     FEED_COUNT,
@@ -66,9 +67,13 @@ typedef enum {
 static const char* const feed_mode_names[] = {
     [FEED_WHOLE] = "whole",
     [FEED_BYTE_BY_BYTE] = "byte-by-byte",
+    [FEED_CHUNKED] = "chunked",
     [FEED_GARBAGE_PREFIX] = "garbage-prefix",
     [FEED_BACK_TO_BACK] = "back-to-back",
 };
+
+/* Bytes per write in FEED_CHUNKED. Not a divisor of typical lengths, so chunks end at many different places */
+#define FEED_CHUNK_SIZE 7U
 
 /* Noise on the line before the packet. Must never contain the START byte 0xAA */
 static const uint8_t garbage[] = {0x00, 0x55, 0x12, 0xFF, 0x7F};
@@ -274,7 +279,7 @@ run_decode(const tv_t* tv, feed_mode_t mode) {
     static uint8_t input[RB_SIZE];
     const char* what = feed_mode_names[mode];
     size_t copies = (mode == FEED_BACK_TO_BACK) ? 2U : 1U;
-    size_t input_len = 0;
+    size_t input_len = 0, chunk_size;
     results_t results = {0};
 
     prepare_instance(tv, &tx_rb);
@@ -294,20 +299,21 @@ run_decode(const tv_t* tv, feed_mode_t mode) {
     }
 
     /*
-     * Deliver them. lwpkt_read returns on every final result and leaves the remaining
-     * bytes in the RX buffer, so it is called until the buffer is empty.
+     * Deliver them in chunks, reading after each chunk. lwpkt_read returns on every
+     * final result and leaves the remaining bytes in the RX buffer, so it is called
+     * until the buffer is empty.
      */
     if (mode == FEED_BYTE_BY_BYTE) {
-        /* Write byte by byte, then check after each byte */
-        for (size_t idx = 0; idx < input_len; ++idx) {
-            lwrb_write(&rx_rb, &input[idx], 1);
-            if (read_and_record(tv, what, &results) != 0) {
-                return 1;
-            }
-        }
+        chunk_size = 1U;
+    } else if (mode == FEED_CHUNKED) {
+        chunk_size = FEED_CHUNK_SIZE;
     } else {
-        /* Single shot write, then process until data is available */
-        lwrb_write(&rx_rb, input, input_len);
+        chunk_size = input_len;
+    }
+    for (size_t pos = 0; pos < input_len; pos += chunk_size) {
+        size_t chunk_len = (input_len - pos) < chunk_size ? (input_len - pos) : chunk_size;
+
+        lwrb_write(&rx_rb, &input[pos], chunk_len);
         do {
             if (read_and_record(tv, what, &results) != 0) {
                 return 1;
