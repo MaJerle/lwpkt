@@ -130,8 +130,10 @@ See _Getting started_ in the [documentation](https://docs.majerle.eu/projects/lw
 
 ## Add to your project
 
-> **Important:** LwPKT requires the [LwRB](https://github.com/MaJerle/lwrb) ring buffer library, which is not pulled in automatically.
-> Add LwRB to your project as well, and make it available to LwPKT, as shown for each build system below.
+> **Important:** LwPKT requires the [LwRB](https://github.com/MaJerle/lwrb) ring buffer library.
+> PlatformIO installs it automatically. For CMake and other build systems, add LwRB to your project as well,
+> and make it available to LwPKT, as shown below.
+> LwPKT v2.2.0 and newer requires LwRB **v3.4.0 or newer**.
 
 ### CMake
 
@@ -156,12 +158,11 @@ Optional compiler options and definitions can be set with `LWPKT_COMPILE_OPTIONS
 ### PlatformIO
 
 LwPKT is available in the [PlatformIO Registry](https://registry.platformio.org/libraries/majerle/LwPKT).
-LwRB is not installed as a dependency automatically, so add both libraries to your `platformio.ini`:
+LwRB `v3.4.0` or newer is installed automatically as a dependency, so adding LwPKT to your `platformio.ini` is enough:
 
 ```ini
 lib_deps =
     majerle/LwPKT
-    majerle/LwRB
 ```
 
 ## Contribute

@@ -2,15 +2,20 @@
 
 ## Develop
 
-- `lwpkt_read` copies the payload from the RX ringbuffer in one block instead of byte by byte
+## v2.2.0
+
+- **Behavior change:** `lwpkt_write` without TX ringbuffer returns `lwpktERR` (was `lwpktERRMEM`),
+  `lwpkt_read` and `lwpkt_process` without RX ringbuffer return `lwpktERR` (was `lwpktWAITDATA`)
+- **Requires LwRB v3.4.0 or newer**: `lwpkt_read` uses the new `lwrb_read_byte` API. Bundled LwRB updated to v3.4.0
+- PlatformIO: LwRB is now declared as a dependency in `library.json` and installed automatically
 - Add `lwpkt_write_inplace` to build a packet around data already in the user buffer, without copying it
 - Add `lwpkt_get_max_header_size` and `lwpkt_get_max_footer_size` to size the buffer for `lwpkt_write_inplace`
-- TX and RX ringbuffers are optional in `lwpkt_init`: pass `NULL` when not needed (TX for in-place write only, RX for a transmit-only instance)
-- **Behavior change:** `lwpkt_write` without TX ringbuffer returns `lwpktERR` (was `lwpktERRMEM`), `lwpkt_read` and `lwpkt_process` without RX ringbuffer return `lwpktERR` (was `lwpktWAITDATA`)
-- `lwpkt_write` and `lwpkt_write_inplace` share one header/footer builder; this also fixes the non-extended address and command bytes, which were only correct on little-endian CPUs
-
-- Fix undefined behavior (signed integer overflow) when receiving a CRC-32 whose last byte is `>= 0x80`, and when receiving extended address/command values with bits set above bit 27
-- Add golden test vectors (`tests/vectors/`), shared by the C regression test and the Python tests, covering every wire format, error cases and several feeding patterns; tests now run with UBSan
+- TX and RX ringbuffers are optional in `lwpkt_init`: pass `NULL` when not needed
+  (TX for in-place write only, RX for a transmit-only instance)
+- `lwpkt_read` copies the payload from the RX ringbuffer in one block instead of byte by byte
+- Fix non-extended address and command bytes in `lwpkt_write`, which were only correct on little-endian CPUs
+- Fix undefined behavior (signed integer overflow) when receiving CRC-32 and extended address/command values
+- Add golden test vectors (`tests/vectors/`) shared by the C and Python tests; C tests now run with UBSan
 
 ## v2.1.0
 
