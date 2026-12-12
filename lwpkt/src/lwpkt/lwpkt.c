@@ -458,7 +458,7 @@ lwpkt_read(lwpkt_t* pkt) {
                 ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-                    pkt->m.from |= (uint8_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    pkt->m.from |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
                     if ((b & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_ADDR_MAX_ENC_BYTES) {
@@ -477,7 +477,7 @@ lwpkt_read(lwpkt_t* pkt) {
                 ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_ADDR_EXTENDED, LWPKT_FLAG_ADDR_EXTENDED)) {
-                    pkt->m.to |= (uint8_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    pkt->m.to |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
                     if ((b & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_ADDR_MAX_ENC_BYTES) {
@@ -497,7 +497,7 @@ lwpkt_read(lwpkt_t* pkt) {
             case LWPKT_STATE_FLAGS: {
                 ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
 
-                pkt->m.flags |= (b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                pkt->m.flags |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
                 if ((b & LWPKT_MSB_BIT) == 0) {
                     prv_go_to_next_packet_rx_state(pkt);
                 } else if (pkt->m.index >= LWPKT_FLAGS_MAX_ENC_BYTES) {
@@ -514,7 +514,7 @@ lwpkt_read(lwpkt_t* pkt) {
                 ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1);
 
                 if (CHECK_FEATURE_CONFIG_MODE_ENABLED(pkt, LWPKT_CFG_CMD_EXTENDED, LWPKT_FLAG_CMD_EXTENDED)) {
-                    pkt->m.cmd |= (uint8_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                    pkt->m.cmd |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
                     if ((b & LWPKT_MSB_BIT) == 0x00) {
                         prv_go_to_next_packet_rx_state(pkt);
                     } else if (pkt->m.index >= LWPKT_CMD_MAX_ENC_BYTES) {
@@ -533,7 +533,7 @@ lwpkt_read(lwpkt_t* pkt) {
             case LWPKT_STATE_LEN: {
                 ADD_IN_TO_CRC(pkt, &pkt->m.crc, &b, 1U);
 
-                pkt->m.len |= (b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
+                pkt->m.len |= (uint32_t)(b & LWPKT_7LSB_BITS_MASK) << ((size_t)7U * (size_t)pkt->m.index++);
                 if ((b & LWPKT_MSB_BIT) == 0) {
                     /* Last length byte received - final value must still fit the data buffer */
                     if (pkt->m.len > sizeof(pkt->data)) {
@@ -567,7 +567,7 @@ lwpkt_read(lwpkt_t* pkt) {
 #if LWPKT_CFG_USE_CRC
             case LWPKT_STATE_CRC: {
                 if (pkt->m.index < CRC_DATA_LEN(pkt)) {
-                    pkt->m.crc_data |= b << (8 * pkt->m.index);
+                    pkt->m.crc_data |= (uint32_t)b << (8U * pkt->m.index);
                     ++pkt->m.index;
                 }
 
