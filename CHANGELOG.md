@@ -2,6 +2,9 @@
 
 ## Develop
 
+- Fix undefined behavior (signed integer overflow) when receiving a CRC-32 whose last byte is `>= 0x80`, and when receiving extended address/command values with bits set above bit 27
+- Add golden test vectors (`tests/vectors/`), shared by the C regression test and the Python tests, covering every wire format, error cases and several feeding patterns; tests now run with UBSan
+
 ## v2.1.0
 
 - Improve the code stability
